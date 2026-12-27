@@ -404,15 +404,20 @@ public class BufferV1 : IBuffer
     /// <inheritdoc />
     public IBuffer EncodeUtf8(ReadOnlySpan<char> name)
     {
-        foreach (var c in name)
+        for (var i = 0; i < name.Length; i++)
         {
+            var c = name[i];
             if (c < 128)
             {
                 PutSpecial(c);
             }
+            else if (i + 1 < name.Length && char.IsSurrogatePair(c, name[i + 1]))
+            {
+                PutUtf8(name.Slice(i++, 2));
+            }
             else
             {
-                PutUtf8(c);
+                PutUtf8(name.Slice(i, 1));
             }
         }
 
@@ -669,21 +674,18 @@ public class BufferV1 : IBuffer
     }
 
     /// <summary>
-    ///     Writes a non-ASCII character as UTF-8 to the buffer, switching to the next buffer chunk if insufficient space
+    ///     Writes a single non-ASCII character (one char or a surrogate pair) as UTF-8 to the buffer, switching to the next buffer chunk if insufficient space
     ///     remains.
     /// </summary>
-    /// <param name="c">The character to encode and write.</param>
-    private void PutUtf8(char c)
+    /// <param name="chars">The character to encode and write.</param>
+    private void PutUtf8(ReadOnlySpan<char> chars)
     {
         if (Position + 4 >= Chunk.Length)
         {
             NextBuffer();
         }
 
-        var        bytes      = Chunk.AsSpan(Position);
-        Span<char> chars      = stackalloc char[1] { c, };
-        var        byteLength = Encoding.UTF8.GetBytes(chars, bytes);
-        Advance(byteLength);
+        Advance(Encoding.UTF8.GetBytes(chars, Chunk.AsSpan(Position)));
     }
 
     /// <summary>

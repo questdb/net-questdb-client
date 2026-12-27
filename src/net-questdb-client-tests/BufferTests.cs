@@ -1,11 +1,56 @@
+using System.Text;
 using NUnit.Framework;
 using QuestDB.Buffers;
+using QuestDB.Enums;
 using QuestDB.Utils;
+using Buffer = QuestDB.Buffers.Buffer;
 
 namespace net_questdb_client_tests;
 
 public class BufferTests
 {
+    [Test]
+    public void SurrogatePairsAreEncodedAsUtf8([Values(ProtocolVersion.V1, ProtocolVersion.V2, ProtocolVersion.V3)] ProtocolVersion version)
+    {
+        var buffer = Buffer.Create(1024, 127, 65536, version);
+        buffer.Table("t\U0001F600").Symbol("s\U0001F600", "\U00020BB7").Column("c\U0001F600", "a \U0001F600 b").At(1L);
+
+        using var stream = new MemoryStream();
+        buffer.WriteToStream(stream);
+        Assert.That(Encoding.UTF8.GetString(stream.ToArray()),
+                    Is.EqualTo("t\U0001F600,s\U0001F600=\U00020BB7 c\U0001F600=\"a \U0001F600 b\" 1\n"));
+    }
+
+    [Test]
+    public void SurrogatePairsSurviveChunkBoundaries()
+    {
+        for (var chunk = 4; chunk < 40; chunk++)
+        {
+            var buffer = Buffer.Create(chunk, 127, 65536, ProtocolVersion.V1);
+            buffer.Table("t").Column("c", "x\U0001F600yy\U0001F600\U0001F600z").At(1L);
+
+            using var stream = new MemoryStream();
+            buffer.WriteToStream(stream);
+            Assert.That(Encoding.UTF8.GetString(stream.ToArray()),
+                        Is.EqualTo("t c=\"x\U0001F600yy\U0001F600\U0001F600z\" 1\n"), $"chunk={chunk}");
+        }
+    }
+
+    [TestCase("\uD83D")]
+    [TestCase("\uDE00")]
+    [TestCase("\uDE00\uD83D")]
+    [TestCase("\uD83Dx")]
+    [TestCase("\uD83D\uD83D\uDE00\uDE00")]
+    public void UnpairedSurrogatesBecomeReplacementCharacters(string value)
+    {
+        var buffer = Buffer.Create(1024, 127, 65536, ProtocolVersion.V1);
+        buffer.Table("t").Column("c", value).At(1L);
+
+        using var stream = new MemoryStream();
+        buffer.WriteToStream(stream);
+        Assert.That(stream.ToArray(), Is.EqualTo(Encoding.UTF8.GetBytes($"t c=\"{value}\" 1\n")));
+    }
+
     [Test]
     public void At_WithoutTable_WritesNothing()
     {
